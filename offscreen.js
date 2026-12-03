@@ -12,8 +12,11 @@ function note(entry) {
   log.unshift(entry);
   log.length = Math.min(log.length, 20);
 }
-let chain = Promise.resolve();
 let started = null;
+const rankQueue = [];
+let rankRunning = false;
+let rankSeq = 0;
+const yieldTick = () => new Promise(r => setTimeout(r, 0));
 
 function ensure() {
   started ??= (async () => {
@@ -35,49 +38,100 @@ function ensure() {
   return started;
 }
 
-async function rank(jobs) {
+function nextRankTask() {
+  if (!rankQueue.length) return null;
+  let best = 0;
+  for (let i = 1; i < rankQueue.length; i++) {
+    const a = rankQueue[i], b = rankQueue[best];
+    if (a.priority !== b.priority) { if (a.priority > b.priority) best = i; }
+    else if (a.priority > 0 ? a.seq > b.seq : a.seq < b.seq) best = i;
+  }
+  return rankQueue.splice(best, 1)[0];
+}
+
+function promoteRank(tabId, page) {
+  if (tabId == null || page == null) return;
+  for (const t of rankQueue) {
+    if (t.tabId === tabId && t.page === page && t.priority < 1) {
+      t.priority = 1;
+      t.seq = ++rankSeq;
+    }
+  }
+}
+
+async function runRankJob(j, general) {
+  if (j.type === 'eszett') {                        // ss/ß for a whole text, one pass
+    const r = await eszett(j.text, j.offsets, j.spans);
+    state.decided += j.offsets.length;
+    return r;
+  }
+  if (!general) return null;
+  const key = j.cf && j.key ? j.key : JSON.stringify([j.texts, j.def, j.conf]);
+  if (cache.has(key)) return cache.get(key);
+  const scores = await score(j.texts);
+  let best = scores.indexOf(Math.max(...scores));
+  // Only overrule the rules when clearly better; a near-tie keeps their
+  // default, which is what stops confident-sounding nonsense.
+  const def = j.def ?? 0;
+  const margin = scores[best] - scores[def];
+  const shy = best !== def && margin < (j.conf ?? 0);
+  if (shy) best = def;
+  if (j.opts && (best !== def || shy)) note({
+    from: j.opts[def], to: j.opts[shy ? scores.indexOf(Math.max(...scores)) : best],
+    margin: +margin.toFixed(1), kept: shy,
+  });
+  cache.set(key, best);
+  if (cache.size > 20000) cache.delete(cache.keys().next().value);
+  state.decided++;
+  return best;
+}
+
+async function pumpRankQueue() {
+  if (rankRunning) return;
+  rankRunning = true;
+  try {
+    let task;
+    while ((task = nextRankTask())) {
+      try {
+        let preempted = false;
+        while (task.at < task.jobs.length) {
+          if (task.priority === 0 && rankQueue.some(t => t.priority > 0)) {
+            rankQueue.push(task);
+            preempted = true;
+            break;
+          }
+          task.picks.push(await runRankJob(task.jobs[task.at++], task.general));
+          await yieldTick();
+        }
+        if (!preempted) task.resolve(task.picks);
+      } catch (e) {
+        console.error('[Hochdeutsch-Fixer]', e);
+        task.resolve(null);
+      }
+    }
+  } finally {
+    rankRunning = false;
+    if (rankQueue.length) pumpRankQueue();
+  }
+}
+
+async function rank(jobs, { priority = 1, page = null, tabId = null } = {}) {
   // The general model downloads; if it cannot (offline, blocked), the bundled
   // eszett model still decides ss/ß and names, and the rules' defaults stand.
   let general = true;
   if (jobs.some(j => j.type !== 'eszett')) await ensure().catch(() => { general = false; });
-  chain = chain.then(async () => {
-    const picks = [];
-    for (const j of jobs) {
-      if (j.type === 'eszett') {                        // ss/ß for a whole text, one pass
-        picks.push(await eszett(j.text, j.offsets, j.spans));
-        state.decided += j.offsets.length;
-        continue;
-      }
-      if (!general) { picks.push(null); continue; }
-      const key = j.cf && j.key ? j.key : JSON.stringify([j.texts, j.def, j.conf]);
-      if (cache.has(key)) { picks.push(cache.get(key)); continue; }
-      const scores = await score(j.texts);
-      let best = scores.indexOf(Math.max(...scores));
-      // Only overrule the rules when clearly better; a near-tie keeps their
-      // default, which is what stops confident-sounding nonsense.
-      const def = j.def ?? 0;
-      const margin = scores[best] - scores[def];
-      const shy = best !== def && margin < (j.conf ?? 0);
-      if (shy) best = def;
-      if (j.opts && (best !== def || shy)) note({
-        from: j.opts[def], to: j.opts[shy ? scores.indexOf(Math.max(...scores)) : best],
-        margin: +margin.toFixed(1), kept: shy,
-      });
-      cache.set(key, best);
-      if (cache.size > 20000) cache.delete(cache.keys().next().value);
-      state.decided++;
-      picks.push(best);
-    }
-    return picks;
-  }).catch(e => { console.error('[Hochdeutsch-Fixer]', e); return null; });
-  return chain;
+  return new Promise(resolve => {
+    rankQueue.push({ jobs, priority, page, tabId, seq: ++rankSeq, general, at: 0, picks: [], resolve });
+    pumpRankQueue();
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target !== 'offscreen') return false;
   if (msg.type === 'llm-status') { sendResponse({ ...state, log: log.slice(0, 5) }); return false; }
   if (msg.type === 'llm-load') { ensure().catch(() => {}); sendResponse(true); return false; }
-  if (msg.type === 'rank') { rank(msg.jobs).then(sendResponse, () => sendResponse(null)); return true; }
+  if (msg.type === 'rank-promote') { promoteRank(msg.tabId, msg.page); sendResponse(true); return false; }
+  if (msg.type === 'rank') { rank(msg.jobs, { priority: msg.priority ?? 1, page: msg.page ?? null, tabId: msg.tabId ?? null }).then(sendResponse, () => sendResponse(null)); return true; }
   return false;
 });
 

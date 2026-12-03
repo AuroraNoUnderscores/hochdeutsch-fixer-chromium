@@ -92,11 +92,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+  if (msg?.type === 'rank-promote') {
+    relay({ type: 'rank-promote', tabId: sender.tab?.id ?? null, page: msg.page }).then(sendResponse, () => sendResponse(false));
+    return true;
+  }
+
   if (msg?.type === 'rank' || msg?.type === 'llm-status' || msg?.type === 'llm-load') {
     (async () => {
       const { llm = true } = await chrome.storage.local.get('llm');
       if (!llm && msg.type === 'rank') return null;
-      return relay(msg);
+      return relay(msg.type === 'rank' ? { ...msg, tabId: sender.tab?.id ?? null } : msg);
     })().then(sendResponse, e => { console.error('[Hochdeutsch-Fixer]', e); sendResponse(null); });
     return true;
   }

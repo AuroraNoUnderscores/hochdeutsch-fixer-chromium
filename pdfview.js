@@ -396,6 +396,7 @@
       if (type === 'find-cache-get') return findCache(payload.fp).then(reply, () => reply(null));
       if (type === 'find-cache-set') return findCache(payload.fp, payload.pages).then(() => reply(true), () => reply(false));
       if (type === 'page') cachedPage(payload, reply, redraw).catch(err => { console.error('[Hochdeutsch-Fixer]', err); reply({ edits: [], version: 0 }); });
+      if (type === 'promote') HD_PDFTEXT.promotePage?.(payload.page);
     });
     browser.runtime.onMessage.addListener(msg => {
       if (msg === 'hd-status' && window.top === window)
