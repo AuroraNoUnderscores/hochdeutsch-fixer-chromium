@@ -71,7 +71,7 @@ chrome.tabs?.onRemoved?.addListener(id => {
   counting = counting.then(() => chrome.storage.session.remove(tabKey(id)));
 });
 chrome.tabs?.onUpdated?.addListener((id, info) => {
-  if (info.status === 'loading' || info.url) notifyTabBump(id);
+  if (info.status === 'loading') notifyTabBump(id);
 });
 chrome.commands?.onCommand?.addListener(async cmd => {
   if (cmd === 'toggle-highlight') {

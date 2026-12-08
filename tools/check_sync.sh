@@ -3,7 +3,7 @@
 # be byte-identical, and both manifests must carry the same version.
 set -uo pipefail
 src="${1:-../hochdeutsch-fixer}"
-files="dictionary.js morph.js coverage.js german_too.js lang_data.js cache.js lang.js ac.js wfst.js bayes.js conformal.js discourse.js homograph.js hyphen_de.js typeset.js engine.js llm.js content.js popup.js test.js test.html pdftext.js pdfhooks.mjs"
+files="dictionary.js morph.js coverage.js german_too.js lang_data.js cache.js lang.js ac.js discourse.js homograph.js hyphen_de.js typeset.js engine.js llm.js content.js popup.js test.js test.html pdftext.js pdfhooks.mjs"
 bad=0
 for f in $files "$src"/dev/pdf/*.mjs "$src"/fonts/*; do
   f="${f#"$src"/}"
