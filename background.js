@@ -61,7 +61,34 @@ async function tabTotal(id) {
 // Frames report one after another; each update reads and writes the tab's
 // entry, so they are done in order.
 let counting = Promise.resolve();
-chrome.tabs?.onRemoved?.addListener(id => { counting = counting.then(() => chrome.storage.session.remove(tabKey(id))); });
+const notifyTabBump = tabId => {
+  chrome.offscreen?.hasDocument?.().then(has => {
+    if (has) chrome.runtime.sendMessage({ target: 'offscreen', type: 'tab-bump', tabId }).catch(() => {});
+  }).catch(() => {});
+};
+chrome.tabs?.onRemoved?.addListener(id => {
+  notifyTabBump(id);
+  counting = counting.then(() => chrome.storage.session.remove(tabKey(id)));
+});
+chrome.tabs?.onUpdated?.addListener((id, info) => {
+  if (info.status === 'loading') notifyTabBump(id);
+});
+chrome.commands?.onCommand?.addListener(async cmd => {
+  if (cmd === 'toggle-highlight') {
+    const { highlight = false } = await chrome.storage.local.get('highlight');
+    await chrome.storage.local.set({ highlight: !highlight });
+    return;
+  }
+  if (cmd === 'toggle-site') {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    let h = null;
+    try { h = new URL(tab?.url || '').hostname || null; } catch {}
+    if (!h) return;
+    const { disabledSites = [] } = await chrome.storage.local.get('disabledSites');
+    const next = disabledSites.includes(h) ? disabledSites.filter(x => x !== h) : [...disabledSites, h];
+    await chrome.storage.local.set({ disabledSites: next });
+  }
+});
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target === 'offscreen') return false; // meant for the offscreen document

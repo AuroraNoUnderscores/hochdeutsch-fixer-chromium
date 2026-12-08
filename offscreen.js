@@ -5,8 +5,12 @@
 import { load, score, eszett, MODEL } from './llm.js';
 
 const state = { status: 'idle', progress: 0, decided: 0, error: null, model: MODEL };
-const cache = new Map();
+const cache = globalThis.HD_CACHE ? new globalThis.HD_CACHE.S3FIFOCache(24000) : new Map();
 const log = [];   // what the model recently did, for the popup
+
+const tabEpoch = new Map();
+const bumpTab = id => { if (id != null) tabEpoch.set(id, (tabEpoch.get(id) || 0) + 1); };
+const isStaleTask = t => t.tabId != null && (tabEpoch.get(t.tabId) || 0) !== t.epoch;
 
 function note(entry) {
   log.unshift(entry);
@@ -39,6 +43,9 @@ function ensure() {
 }
 
 function nextRankTask() {
+  for (let i = rankQueue.length - 1; i >= 0; i--) {
+    if (isStaleTask(rankQueue[i])) rankQueue.splice(i, 1)[0].resolve(null);
+  }
   if (!rankQueue.length) return null;
   let best = 0;
   for (let i = 1; i < rankQueue.length; i++) {
@@ -81,7 +88,7 @@ async function runRankJob(j, general) {
     margin: +margin.toFixed(1), kept: shy,
   });
   cache.set(key, best);
-  if (cache.size > 20000) cache.delete(cache.keys().next().value);
+  if (!globalThis.HD_CACHE && cache.size > 20000) cache.delete(cache.keys().next().value);
   state.decided++;
   return best;
 }
@@ -95,7 +102,8 @@ async function pumpRankQueue() {
       try {
         let preempted = false;
         while (task.at < task.jobs.length) {
-          if (task.priority === 0 && rankQueue.some(t => t.priority > 0)) {
+          if (isStaleTask(task)) { task.resolve(null); preempted = true; break; }
+          if (task.priority === 0 && rankQueue.some(t => t.priority > 0 && !isStaleTask(t))) {
             rankQueue.push(task);
             preempted = true;
             break;
@@ -116,20 +124,22 @@ async function pumpRankQueue() {
 }
 
 async function rank(jobs, { priority = 1, page = null, tabId = null } = {}) {
+  const epoch = tabId != null ? (tabEpoch.get(tabId) || 0) : null;
   // The general model downloads; if it cannot (offline, blocked), the bundled
   // eszett model still decides ss/ß and names, and the rules' defaults stand.
   let general = true;
   if (jobs.some(j => j.type !== 'eszett')) await ensure().catch(() => { general = false; });
   return new Promise(resolve => {
-    rankQueue.push({ jobs, priority, page, tabId, seq: ++rankSeq, general, at: 0, picks: [], resolve });
+    rankQueue.push({ jobs, priority, page, tabId, epoch, seq: ++rankSeq, general, at: 0, picks: [], resolve });
     pumpRankQueue();
   });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target !== 'offscreen') return false;
-  if (msg.type === 'llm-status') { sendResponse({ ...state, log: log.slice(0, 5) }); return false; }
+  if (msg.type === 'llm-status') { sendResponse({ ...state, cache: cache.stats?.() || null, log: log.slice(0, 5) }); return false; }
   if (msg.type === 'llm-load') { ensure().catch(() => {}); sendResponse(true); return false; }
+  if (msg.type === 'tab-bump') { bumpTab(msg.tabId); sendResponse(true); return false; }
   if (msg.type === 'rank-promote') { promoteRank(msg.tabId, msg.page); sendResponse(true); return false; }
   if (msg.type === 'rank') { rank(msg.jobs, { priority: msg.priority ?? 1, page: msg.page ?? null, tabId: msg.tabId ?? null }).then(sendResponse, () => sendResponse(null)); return true; }
   return false;
